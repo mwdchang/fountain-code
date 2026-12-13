@@ -1,269 +1,70 @@
-<!Doctype HTML>
-<html>
+<!DOCTYPE html>
+<html lang="en">
 <head>
-  <title>Fountain code - LT</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="An interactive demo of Luby-transform fountain codes.">
+  <meta name="theme-color" content="#f2f5fa">
+  <title>Fountain code demo &mdash; LT</title>
 
-  <script src="https://d3js.org/d3.v4.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/lodash.js/4.17.4/lodash.min.js"></script>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%2339c'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%23fff'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
 
-  <link href="styles.css" rel="stylesheet">
-  <!--
-  <script src="../libs/d3.min.js"></script>
-  <script src="../libs/lodash.min.js"></script>
--->
-  <script src="./fountain.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/d3@7.9.2/dist/d3.min.js"
+          integrity="sha384-LxfWGZyh6PaLjBRPf7NWiEYs9Mn0UQ6ZmqbLLZhxlOBBNWF2a2K0Pfc5efkrNnhQ"
+          crossorigin="anonymous" defer></script>
+  <script src="fountain.js" defer></script>
+  <script src="app.js" defer></script>
 </head>
 <body>
-  <section>
-    <h3>Fountain code demo - LT</h3>
-    <p>
-      A Fountain code demo using Luby transforms. The message is transformed into (theoretically) limitless
-      number of chucks. The message can then be assembled by collecting enough "droplets" that is
-      proportional to the original message size.
-    </p>
-    <p>
-      Each droplet starts a resolution process, which is coloured as follows:
-      <span style="padding:0 0.25rem; background:#39C">Inver by current packet</span>
-      <span style="padding:0 0.25rem; background:#F80">Infer previous packet</span>, and
-      <span style="padding:0 0.25rem; background:#0B4">Immediately known</span>
-    </p>
-
-    <span>
-      <input type="text" placeholder="Enter a short message" size=20 maxlength="20"> <button onclick="run()">Run</button>
-    </span>
-    <br><br>
-    <div style="min-height: 200px; display: flex; flex-direction: row">
-      <table></table>
-      <svg></svg>
+  <header class="hero">
+    <div class="hero-inner">
+      <h1>Fountain code demo (Luby Transform)</h1>
+      <p class="lede">
+        The message is split into an effectively unlimited number of encoded chunks.
+        Collecting roughly as many &ldquo;droplets&rdquo; as the original message length
+        is enough to reconstruct it.
+      </p>
     </div>
-    <p>
-      <small>
-      * For simplicity I used simple-soliton distribution, this can cause skews and does not guarantee
-      completion. A robust-soliton distribution should work far better.
-      </small>
-    </p>
+  </header>
 
-  </section>
-  <a href="https://github.com/mwdchang/fountain-code"><img style="position: absolute; top: 0; right: 0; border: 0;" src="https://camo.githubusercontent.com/38ef81f8aca64bb9a64448d0d70f1308ef5341ab/68747470733a2f2f73332e616d617a6f6e6177732e636f6d2f6769746875622f726962626f6e732f666f726b6d655f72696768745f6461726b626c75655f3132313632312e706e67" alt="Fork me on GitHub" data-canonical-src="https://s3.amazonaws.com/github/ribbons/forkme_right_darkblue_121621.png"></a>
+  <main class="page">
+    <section class="card" aria-labelledby="demo-title">
+      <h2 class="sr-only" id="demo-title">Fountain code demonstration</h2>
+
+      <div class="legend" aria-label="Symbol colour key">
+        <span class="chip chip--resolver">Inverted by current packet</span>
+        <span class="chip chip--resolvee">Inferred from previous packet</span>
+        <span class="chip chip--immediate">Immediately known</span>
+      </div>
+
+      <form class="controls" id="controls">
+        <label class="sr-only" for="message">Message to encode</label>
+        <input id="message" name="message" type="text" placeholder="Enter a short message" maxlength="20" autocomplete="off" spellcheck="false">
+        <button type="submit">Run</button>
+      </form>
+
+      <p class="status" id="status" role="status" aria-live="polite"></p>
+
+      <div class="viz">
+        <div class="panel">
+          <h2 class="panel-title">Packet log</h2>
+          <div class="table-wrap">
+            <table id="packets" aria-label="Packets and decoded symbols"></table>
+          </div>
+        </div>
+        <div class="panel">
+          <h2 class="panel-title">Resolution graph</h2>
+          <svg id="graph" class="graph" viewBox="0 0 320 300" width="320" height="300" role="img"
+               aria-label="Graph showing how decoded symbols resolve other symbols"></svg>
+        </div>
+      </div>
+
+      <p class="note">
+        * For simplicity this demo uses a simple-soliton distribution. That can skew results
+        and does not guarantee completion; a robust-soliton distribution performs much better.
+      </p>
+    </section>
+  </main>
 </body>
-<script>
-
-  let iteration = 0;
-  let msg = '';
-  let colours = d3.scaleOrdinal(d3.schemeCategory20);
-
-
-  let translate = (x, y) => {
-    return 'translate(' + x + ',' + y + ')';
-  };
-
-  let fountain = new Fountain();
-  fountain.set('Hello world');
-
-  for (let i=0; i < 20; i++) {
-    fountain.decode();
-  }
-
-  function run() {
-    msg = d3.select('input').node().value;
-    iteration = 0;
-    fountain.set(msg);
-    for (let i=0; i < msg.length * 3; i++) {
-      fountain.decode();
-      iteration ++;
-      if (fountain.finished()) break;
-    }
-    if (fountain.finished()) {
-      console.log('finished in ' + iteration + ' iterations');
-    } else {
-      console.log('unable to complete');
-    }
-    render();
-
-    let graph = {};
-    graph.nodes = msg.split('').map( (c, idx) => {
-      return {
-        id: idx,
-        group: 0,
-        name: c,
-        isResolver: false,
-        isResolvee: false,
-        isImmediate: false
-      };
-    });
-    graph.links = [];
-
-    fountain.packetLog.forEach( (log, logIdx) => {
-      let resolve = log.resolve;
-      if (log.packet.idxList.length === 1) {
-        graph.nodes.filter(g => g.id === log.packet.idxList[0])[0].isImmediate = true;
-      }
-
-      resolve.forEach( r => {
-
-        graph.nodes.filter(g => g.id === r.fromIdx)[0].isResolver = true;
-        graph.nodes.filter(g => g.id === r.toIdx)[0].isResolvee = true;
-
-        graph.links.push({
-          source: r.fromIdx,
-          target: r.toIdx,
-          group: logIdx
-        });
-      });
-    });
-
-    d3.select('svg').style('display', 'block');
-    renderSVG(graph);
-  }
-
-
-
-  function render() {
-    d3.select('table').selectAll('*').remove();
-
-    // Headers
-    let header = d3.select('table').append('tr');
-    header.append('td').attr('colspan', msg.length).text('Packet');
-    header.append('td').classed('spacer', true);
-    header.append('td').attr('colspan', msg.length).text('Decoded');
-    header.append('td').classed('spacer', true);
-    // header.append('td').text('Resolve chain');
-
-    let rows = d3.select('table')
-      .selectAll('.row')
-      .data(fountain.packetLog)
-      .enter()
-      .append('tr')
-      .classed('row', true);
-
-    rows.each(function(d, packetIdx) {
-      let row = d3.select(this);
-      let decodedData = d.decodedData;
-      let resolve = d.resolve;
-      let packet = d.packet;
-
-      let fillColour = (idx) => {
-        for (let i=0; i < resolve.length; i++) {
-          if (resolve[i].fromIdx === idx) {
-            return '#39C';
-          }
-          if (resolve[i].toIdx === idx) {
-            return '#F80';
-          }
-        }
-        if (packet.idxList.length === 1 && packet.idxList[0] === idx) {
-          return '#0B4';
-        }
-        return null;
-      }
-
-      // Build input
-      for (let i=0; i < decodedData.length; i++) {
-        if (packet.idxList.indexOf(i) >= 0) {
-          let symbol = decodedData[i].c === null? '?' : decodedData[i].c;
-          row.append('td').text(symbol);
-        } else {
-          row.append('td');
-        }
-      }
-
-      // Empty
-      row.append('td').classed('spacer', true);
-
-      // Build decode
-      decodedData.forEach((d, idx) => {
-        let symbol = decodedData[idx].c === null? '' : decodedData[idx].c;
-        let td = row.append('td').text(symbol);
-        td.style('background', fillColour(idx));
-      });
-
-      // Empty
-      row.append('td').classed('spacer', true);
-
-      // Decode
-      /*
-      let str = '';
-      for (let i=0; i < resolve.length; i++) {
-        str += decodedData[resolve[i].fromIdx].c + ':' + decodedData[resolve[i].toIdx].c;
-        if (i < resolve.length-1) str += ', ';
-      }
-      row.append('td').style('max-width', '9rem').text(str);
-      */
-    });
-  }
-
-
-  // Draw
-  function renderSVG(graph) {
-    d3.select('svg').selectAll('*').remove();
-    let svg = d3.select('svg').attr('width', 260).attr('height', 260);
-
-    let radius = 10;
-    let width = 260;
-    let height = 260;
-    let simulation = d3.forceSimulation()
-        .force('link', d3.forceLink().id(function(d) { return d.id; }))
-        .force('charge', d3.forceManyBody())
-        .force('center', d3.forceCenter(130, 130));
-
-    let link = svg.append('g')
-      .attr('class', 'links')
-      .selectAll('line')
-      .data(graph.links)
-      .enter().append('line')
-      .attr('stroke-width', 2);
-
-    let node = svg.append('g')
-      .attr('class', 'nodes')
-      .selectAll('circle')
-      .data(graph.nodes)
-      .enter().append('circle')
-      .attr('r', radius)
-      .style('stroke', function(d) {
-        if (d.isResolvee === true) {
-          return '#F80';
-        }
-        return 'none';
-      })
-      .attr('fill', function(d) {
-        if (d.isResolver) {
-          return '#39C';
-        } else if (d.isImmediate === true) {
-          return '#0B4';
-        }
-        return '#FFF';
-      });
-
-    let text = svg.append('g')
-      .selectAll('text')
-      .data(graph.nodes)
-      .enter().append('text')
-      .text( d => d.name);
-
-
-    simulation.nodes(graph.nodes).on("tick", ticked);
-    simulation.force("link").links(graph.links);
-
-
-    function ticked() {
-      /*
-      node.attr("cx", function(d) { return d.x; })
-        .attr("cy", function(d) { return d.y; });
-        */
-      node.attr("cx", function(d) { return d.x = Math.max(2*radius, Math.min(width - 2*radius, d.x)); })
-        .attr("cy", function(d) { return d.y = Math.max(2*radius, Math.min(height - 2*radius, d.y)); });
-
-      link.attr("x1", function(d) { return d.source.x; })
-        .attr("y1", function(d) { return d.source.y; })
-        .attr("x2", function(d) { return d.target.x; })
-        .attr("y2", function(d) { return d.target.y; });
-
-      text.attr("x", function(d) { return d.x = (Math.max(2*radius, Math.min(width - 2*radius, d.x)) - 10); })
-        .attr("y", function(d) { return d.y = (Math.max(2*radius, Math.min(height - 2*radius, d.y)) -10); });
-
-
-    }
-  }
-
-</script>
 </html>

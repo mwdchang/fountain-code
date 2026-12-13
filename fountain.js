@@ -1,169 +1,170 @@
-/** Requires lodash **/
-'use strict'
+/** Luby-transform (LT) fountain code. No external dependencies. */
+'use strict';
 
-function Fountain() {
-  this.distributionType = '';
-  this.distribution = [];
+/** Randomly sample `count` distinct items from `items` (Fisher-Yates). */
+function sampleSize(items, count) {
+  const copy = items.slice();
+  const size = Math.min(Math.max(count, 0), copy.length);
 
-  // Encoding
-  this.message = '';
-  this.messageData = null;
-
-  // Decoding
-  this.reserve = [];
-  this.decodedData = null;
-
-
-  // Tracking
-  this.packetLog = [];
-  this.resolveLog = [];
-  this.packetId = 0;
-}
-
-/**
- * Set message
- */
-Fountain.prototype.set = function(msg) {
-  this.message = msg;
-  this.messageData = this.message.split('').map( (c, i) => {
-    return {c: c, idx: i};
-  });
-
-  this.decodedData = this.message.split('').map( (c, i) => {
-    return {c: null, idx:i}
-  });
-  this.reserve = [];
-
-  this.packetLog = [];
-  this.packetId = 0;
-
-  this.computeDistribution();
-}
-
-Fountain.prototype.finished = function() {
-  return (_.some(this.decodedData, d => d.c === null)  === false);
-}
-
-/**
- * Recomputes distribution - basic soliton
- */
-Fountain.prototype.computeDistribution = function() {
-  let mLength = this.message.length;
-  if (mLength === 0) return;
-
-  let distribution = this.distribution;
-
-  distribution.push(1 / mLength);
-  let start = distribution[0]
-  for (let i=2; i <= mLength; i++) {
-    let v = start + ( 1 / (i*(i-1)) );
-    distribution.push( v );
-    start = v;
+  for (let i = 0; i < size; i += 1) {
+    const j = i + Math.floor(Math.random() * (copy.length - i));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
   }
-  distribution[distribution.length-1] = 1.0;
+
+  return copy.slice(0, size);
 }
 
-/**
- * Degree function
- */
-Fountain.prototype.degree = function() {
-  let r = Math.random();
-  for (let i=0; i < this.distribution.length; i++) {
-    if (r <= this.distribution[i]) return i+1;
+function sameIndices(a, b) {
+  if (a.length !== b.length) return false;
+  return a.every((value, index) => value === b[index]);
+}
+
+class Fountain {
+  constructor() {
+    this.distributionType = '';
+    this.distribution = [];
+
+    // Encoding
+    this.message = '';
+    this.messageData = null;
+
+    // Decoding
+    this.reserve = [];
+    this.decodedData = null;
+
+    // Tracking used by the visualization
+    this.packetLog = [];
+    this.resolveLog = [];
+    this.packetId = 0;
   }
-}
 
-/**
- * Returns an encoded packet
- */
-Fountain.prototype.encode = function() {
-  let degree = this.degree();
-  let sample = _.sampleSize(this.messageData, degree);
+  /** Load a new message and reset all decoder state. */
+  set(message) {
+    this.message = message;
+    this.messageData = message.split('').map((c, idx) => ({ c, idx }));
+    this.decodedData = message.split('').map((c, idx) => ({ c: null, idx }));
+    this.reserve = [];
+    this.packetLog = [];
+    this.resolveLog = [];
+    this.packetId = 0;
 
-  let d = 0;
-  sample.forEach( s => {
-    d ^= s.c.charCodeAt();
-  })
-  let idxList = sample.map(s => s.idx).sort();
+    this.computeDistribution();
+  }
 
-  return { data: d, idxList: idxList, size: this.messageData.length };
-}
+  finished() {
+    return this.decodedData.every((symbol) => symbol.c !== null);
+  }
 
+  /** Recompute the simple-soliton degree distribution. */
+  computeDistribution() {
+    const length = this.message.length;
+    this.distribution = [];
+    if (length === 0) return;
 
-Fountain.prototype.resolve = function(c, idx, packetId, iteration) {
+    this.distribution.push(1 / length);
+    let cumulative = this.distribution[0];
 
-  // Already resolved
-  if (this.decodedData[idx].c !== null) return;
+    for (let i = 2; i <= length; i += 1) {
+      cumulative += 1 / (i * (i - 1));
+      this.distribution.push(cumulative);
+    }
 
-  this.decodedData[idx].c = c;
-  this.reserve.forEach( p => {
-    if (p.idxList.indexOf(idx) >= 0) {
-      p.data ^= c.charCodeAt();
-      p.idxList = _.difference(p.idxList, [idx]);
+    this.distribution[this.distribution.length - 1] = 1;
+  }
 
-      /*
+  /** Pick a degree using the simple-soliton distribution. */
+  degree() {
+    const r = Math.random();
+
+    for (let i = 0; i < this.distribution.length; i += 1) {
+      if (r <= this.distribution[i]) return i + 1;
+    }
+
+    return this.distribution.length;
+  }
+
+  /** Encode a new droplet. */
+  encode() {
+    if (this.messageData.length === 0) {
+      return { data: 0, idxList: [], size: 0 };
+    }
+
+    const sample = sampleSize(this.messageData, this.degree());
+    let data = 0;
+
+    for (const symbol of sample) {
+      data ^= symbol.c.charCodeAt(0);
+    }
+
+    const idxList = sample.map((symbol) => symbol.idx).sort((a, b) => a - b);
+    return { data, idxList, size: this.messageData.length };
+  }
+
+  /** Resolve one symbol and propagate the result through reserved droplets. */
+  resolve(value, idx, packetId) {
+    if (this.decodedData[idx].c !== null) return;
+
+    this.decodedData[idx].c = value;
+
+    for (const pending of this.reserve) {
+      if (!pending.idxList.includes(idx)) continue;
+
+      pending.data ^= value.charCodeAt(0);
+      pending.idxList = pending.idxList.filter((i) => i !== idx);
+    }
+
+    const newlyResolved = this.reserve.filter((pending) => pending.idxList.length === 1);
+    this.reserve = this.reserve.filter((pending) => pending.idxList.length !== 1);
+
+    for (const pending of newlyResolved) {
+      const toIdx = pending.idxList[0];
       this.resolveLog.push({
         from: packetId,
-        to: p.packetId,
-        idx: idx,
-        iteration: iteration
+        to: pending.packetId,
+        fromIdx: idx,
+        toIdx,
       });
-      */
+      this.resolve(String.fromCharCode(pending.data), toIdx, pending.packetId);
     }
-  });
-
-  let newResolve = _.remove(this.reserve, p => p.idxList.length === 1);
-  newResolve.forEach( p=> {
-    // if (this.resolveLog.length !== 1)  
-    this.resolveLog.push({
-      from: packetId,
-      to: p.packetId,
-      fromIdx: idx,
-      toIdx: p.idxList[0]
-    });
-    this.resolve(String.fromCharCode(p.data), p.idxList[0], p.packetId, iteration++);
-  });
-}
-
-
-/**
- * decode
- */
-Fountain.prototype.decode = function() {
-  let packet = this.encode();
-  let reserve = this.reserve;
-  this.resolveLog = [];
-
-  // Duplicate
-  if (_.some(reserve, d => (d.data === packet.data))) return;
-
-  packet.packetId = this.packetId;
-
-
-  // 0) Scrub
-  let decoded = this.decodedData.filter( d => d.c !== null);
-  decoded.forEach( d => {
-    if (packet.idxList.indexOf(d.idx) >= 0) {
-      packet.data ^= d.c.charCodeAt();
-      packet.idxList = _.difference(packet.idxList, [d.idx]);
-    }
-  });
-
-  if (packet.idxList.length === 0) return;
-
-  // 1) Check if length 1
-  if (packet.idxList.length === 1) {
-    this.resolve(String.fromCharCode(packet.data), packet.idxList[0], packet.packetId, 0);
-  } else {
-    this.reserve.push(packet);
   }
 
-  // This powers the visualization
-  this.packetLog.push({
-    packet: _.clone(packet),
-    resolve: this.resolveLog,
-    decodedData: _.cloneDeep(this.decodedData)
-  });
-  this.packetId ++;
+  /** Receive and process a single droplet. */
+  decode() {
+    const packet = this.encode();
+    this.resolveLog = [];
 
+    // Ignore droplets that are already waiting in the reserve.
+    const duplicate = this.reserve.some(
+      (pending) => pending.data === packet.data && sameIndices(pending.idxList, packet.idxList),
+    );
+    if (duplicate) return;
+
+    packet.packetId = this.packetId;
+
+    // Strip symbols that are already known.
+    for (const symbol of this.decodedData) {
+      if (symbol.c === null || !packet.idxList.includes(symbol.idx)) continue;
+
+      packet.data ^= symbol.c.charCodeAt(0);
+      packet.idxList = packet.idxList.filter((idx) => idx !== symbol.idx);
+    }
+
+    if (packet.idxList.length === 0) return;
+
+    if (packet.idxList.length === 1) {
+      this.resolve(String.fromCharCode(packet.data), packet.idxList[0], packet.packetId);
+    } else {
+      this.reserve.push(packet);
+    }
+
+    this.packetLog.push({
+      packet: { ...packet, idxList: [...packet.idxList] },
+      resolve: this.resolveLog,
+      decodedData: this.decodedData.map((symbol) => ({ ...symbol })),
+    });
+    this.packetId += 1;
+  }
 }
+
+// Classic scripts: make the constructor available to app.js.
+window.Fountain = Fountain;

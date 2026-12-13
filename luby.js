@@ -1,122 +1,143 @@
-'use strict'
+#!/usr/bin/env node
+'use strict';
 
+/**
+ * Standalone LT-code simulation used while developing the browser demo.
+ * Usage: node luby.js "hello world"
+ */
 
-let _ = require('lodash');
+const message = process.argv[2];
 
-let c = 0;
-
-
-function basicSoliton(n) {
-  let r = Math.random();
-  for (let i=0; i < distribution.length; i++) {
-    if (r <= distribution[i]) return i+1;
-  }
+if (!message) {
+  console.error('Usage: node luby.js "message"');
+  process.exit(1);
 }
 
-function randomD(n) {
-  return basicSoliton(n);
+const messageLength = message.length;
+const messageData = message.split('').map((c, idx) => ({ c, idx }));
+const distribution = buildDistribution(messageLength);
 
-  /*
-  c++;
-  if (c % 5 === 0) {
-    return 1;
-  }
-  return _.random(2, n);
-  */
-}
-
-
-
-let msg = process.argv[2];
-let msgLength = msg.length;
-let data = msg.split('').map((c,i) => { return {c:c, idx:i}});
-let distribution = [];
-
-distribution.push(1 / msgLength);
-let start = distribution[0]
-for (let i=2; i <= msgLength; i++) {
-  let v = start + ( 1 / (i*(i-1)) );
-  distribution.push( v );
-  start = v;
-}
-console.log(distribution);
-
-
-
-let decodeMsg = new Array(msg.length);
+const decoded = new Array(messageLength).fill(null);
 let reserve = [];
+let received = 0;
+let attempts = 0;
+const maxAttempts = Math.max(1000, messageLength * 100);
 
+while (!isComplete() && attempts < maxAttempts) {
+  attempts += 1;
 
-function encode(data) {
-  let sample = _.sampleSize(data, randomD(data.length));
-  // console.log('encode', sample.length);
+  const packet = encode();
+  const duplicate = reserve.some(
+    (pending) => pending.data === packet.data && sameIndices(pending.idxList, packet.idxList),
+  );
+  if (duplicate) continue;
 
-  let packet = {
-    data: 0,
-    size: data.length
-  };
-  sample.forEach( s => packet.data ^= s.c.charCodeAt());
-  packet.indicies = sample.map( s => s.idx);
-  return packet;
+  received += 1;
+  decode(packet);
 }
 
+if (isComplete()) {
+  console.log(`Decoded "${decoded.join('')}" from ${received} packets (message length ${messageLength}).`);
+} else {
+  console.error(`Could not decode after ${received} packets (message length ${messageLength}).`);
+  process.exitCode = 1;
+}
+
+function buildDistribution(length) {
+  const result = [];
+  if (length === 0) return result;
+
+  result.push(1 / length);
+  let cumulative = result[0];
+
+  for (let i = 2; i <= length; i += 1) {
+    cumulative += 1 / (i * (i - 1));
+    result.push(cumulative);
+  }
+
+  result[result.length - 1] = 1;
+  return result;
+}
+
+function degree() {
+  const r = Math.random();
+
+  for (let i = 0; i < distribution.length; i += 1) {
+    if (r <= distribution[i]) return i + 1;
+  }
+
+  return distribution.length;
+}
+
+function encode() {
+  const sample = sampleSize(messageData, degree());
+  let data = 0;
+
+  for (const symbol of sample) {
+    data ^= symbol.c.charCodeAt(0);
+  }
+
+  return {
+    data,
+    idxList: sample.map((symbol) => symbol.idx).sort((a, b) => a - b),
+  };
+}
 
 function decode(packet) {
+  // Strip symbols that are already known.
+  packet.idxList = packet.idxList.filter((idx) => {
+    const value = decoded[idx];
+    if (value === null) return true;
 
-  // 0) Strip the packet of any already decoded symbols
-  console.log('raw', packet);
-  for (let i=0; i < decodeMsg.length; i++) {
-    if (! decodeMsg[i] || packet.indicies.indexOf(i) === -1) continue;
+    packet.data ^= value.charCodeAt(0);
+    return false;
+  });
 
-    let c = decodeMsg[i].charCodeAt();
-    packet.data ^= c;
-    _.remove(packet.indicies, (d) => d === i);
-  }
-  // console.log('stripped', packet);
-
-
-  // 1) Either resolve (length = 1) or put it into reserve for later
-  if (packet.indicies.length === 1) {
-    let idx = packet.indicies[0];
-
-    decodeMsg[idx] = String.fromCharCode(packet.data);
-    // console.log('length 1 packet', decodeMsg[idx]);
-    // console.log('going to resolve');
-    resolve(packet.data, idx, 1);
-  } else if (packet.indicies.length > 1) {
+  if (packet.idxList.length === 1) {
+    resolve(String.fromCharCode(packet.data), packet.idxList[0]);
+  } else if (packet.idxList.length > 1) {
     reserve.push(packet);
   }
-  // console.log('');
 }
 
+function resolve(value, idx) {
+  if (decoded[idx] !== null) return;
 
-function resolve(data, idx, iter) {
+  decoded[idx] = value;
 
-  reserve.forEach( packet => {
-    if (packet.indicies.indexOf(idx) !== -1) {
-      packet.data ^= data;
-      _.remove(packet.indicies, (d)=> d === idx);
-    }
-  });
+  for (const pending of reserve) {
+    if (!pending.idxList.includes(idx)) continue;
 
-  let rlist = _.remove(reserve, p => p.indicies.length === 1);
-  rlist.forEach(p => {
-    let pidx = p.indicies[0];
-    decodeMsg[pidx] = String.fromCharCode(p.data);
-    // console.log('\t'.repeat(iter) + 'resolved ', decodeMsg[pidx]);
-    resolve(p.data, pidx, ++iter);
-  });
-}
+    pending.data ^= value.charCodeAt(0);
+    pending.idxList = pending.idxList.filter((i) => i !== idx);
+  }
 
-let counter = 0;
-while (decodeMsg.join('').localeCompare(msg) !== 0 && c < 100) {
-  let packet = encode(data);
-  // console.log('receviing', packet,  decodeMsg.join(''));
+  const ready = reserve.filter((packet) => packet.idxList.length === 1);
+  reserve = reserve.filter((packet) => packet.idxList.length !== 1);
 
-  if (reserve.filter( p => p.data === packet.data).length > 0) {
-  } else {
-    counter ++;
-    decode(packet);
+  for (const packet of ready) {
+    resolve(String.fromCharCode(packet.data), packet.idxList[0]);
   }
 }
-console.log('Took ' + counter + ' packets. Original message lenth ' + msgLength);
+
+function isComplete() {
+  return decoded.every((value) => value !== null);
+}
+
+function sameIndices(a, b) {
+  if (a.length !== b.length) return false;
+  return a.every((value, index) => value === b[index]);
+}
+
+/** Randomly sample `count` distinct items from `items` (Fisher-Yates). */
+function sampleSize(items, count) {
+  const copy = items.slice();
+  const size = Math.min(Math.max(count, 0), copy.length);
+
+  for (let i = 0; i < size; i += 1) {
+    const j = i + Math.floor(Math.random() * (copy.length - i));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+
+  return copy.slice(0, size);
+}
